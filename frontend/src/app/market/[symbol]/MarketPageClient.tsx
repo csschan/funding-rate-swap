@@ -3,15 +3,17 @@
 import { useEffect, useState, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { FundingRateChart } from "@/components/FundingRateChart";
-import { OpenPositionForm } from "@/components/OpenPositionForm";
+import { OpenPositionForm, OpenPositionFormHandle } from "@/components/OpenPositionForm";
 import { OrderBook } from "@/components/OrderBook";
 import { generateMockHistory } from "@/lib/funding";
 import { MARKETS, SWAP_MARKET_SEEDS } from "@/lib/constants";
 import { deriveSwapMarket } from "@/lib/pda";
+import { HedgeAdvisor, AiTradeParams } from "@/components/HedgeAdvisor";
 import { useAppStore } from "@/store/useAppStore";
 
 export function MarketPageClient({ symbol }: { symbol: string }) {
   const liveRate = useAppStore((s) => s.liveRate);
+  const formRef = useRef<OpenPositionFormHandle>(null);
   const searchParams = useSearchParams();
 
   const config = MARKETS.find((m) => m.symbol.toLowerCase() === symbol.toLowerCase());
@@ -38,15 +40,9 @@ export function MarketPageClient({ symbol }: { symbol: string }) {
   useEffect(() => {
     if (!config) return;
     async function seedHistory() {
-      try {
-        const res = await fetch("/api/markets");
-        const json = res.ok ? await res.json() : { markets: [] };
-        const data = Array.isArray(json) ? json : (json.markets ?? []);
-        const market = data.find((m: any) => m.symbol === config!.symbol);
-        setHistory(generateMockHistory(market?.fundingRate ?? 50));
-      } catch {
-        setHistory(generateMockHistory(50));
-      }
+      // Use the demo live rate (~50 bps) for chart visualization
+      // Real rates (0.1 bps/h) are too small to show interesting chart movement
+      setHistory(generateMockHistory(liveRate || 50));
     }
     seedHistory();
   }, [config]);
@@ -172,18 +168,31 @@ export function MarketPageClient({ symbol }: { symbol: string }) {
         ))}
       </div>
 
-      {/* Chart + Order Form */}
+      {/* Chart + AI Advisor + Order Form */}
       <div className="grid grid-cols-3 gap-6 mb-6">
-        <div className="col-span-2 bg-gray-950 border border-gray-800 rounded-xl p-6">
-          <h2 className="text-sm font-semibold text-gray-400 uppercase mb-4">
-            30-Day Funding Rate History
-          </h2>
-          <FundingRateChart data={history} impliedFixedRate={impliedRate} />
-          <p className="text-xs text-gray-600 mt-2">
-            Green line = actual funding rate · Dashed line = current implied fixed rate
-          </p>
+        {/* Left column: Chart + AI Advisor */}
+        <div className="col-span-2 space-y-6">
+          <div className="bg-gray-950 border border-gray-800 rounded-xl p-6">
+            <h2 className="text-sm font-semibold text-gray-400 uppercase mb-4">
+              30-Day Funding Rate History
+            </h2>
+            <FundingRateChart data={history} impliedFixedRate={impliedRate} />
+            <p className="text-xs text-gray-600 mt-2">
+              Green line = actual funding rate · Dashed line = current implied fixed rate
+            </p>
+          </div>
+
+          {/* AI Hedge Advisor */}
+          <HedgeAdvisor
+            history={history}
+            currentRate={currentRate}
+            impliedFixedRate={impliedRate}
+            symbol={config.symbol}
+            onApply={(params) => formRef.current?.applyAiParams(params)}
+          />
         </div>
 
+        {/* Right column: Order Form */}
         <div className="bg-gray-950 border border-gray-800 rounded-xl p-6">
           <h2 className="text-sm font-semibold text-gray-400 uppercase mb-4">
             {hedgeDirection ? "Hedge Position" : "Open Position"}
@@ -199,6 +208,7 @@ export function MarketPageClient({ symbol }: { symbol: string }) {
             </div>
           ) : (
             <OpenPositionForm
+              ref={formRef}
               currentRate={currentRate}
               impliedFixedRate={impliedRate}
               hedgeDirection={hedgeDirection as "fixed" | "floating" | null}

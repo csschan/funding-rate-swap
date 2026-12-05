@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useImperativeHandle, forwardRef } from "react";
 import { useWallet, useConnection } from "@solana/wallet-adapter-react";
 import { DURATION_OPTIONS } from "@/lib/constants";
 import { buildOpenPositionAmmTx, Direction } from "@/lib/program";
@@ -15,9 +15,13 @@ interface Props {
   hedgeNotional?: number;
 }
 
+export interface OpenPositionFormHandle {
+  applyAiParams: (params: { direction: "FixedPayer" | "FloatingPayer"; rate: number; durationLabel: string; hedgePercent: number }) => void;
+}
+
 type DirectionLabel = "FixedPayer" | "FloatingPayer";
 
-export function OpenPositionForm({ currentRate, impliedFixedRate, onSuccess, hedgeDirection, hedgeNotional }: Props) {
+export const OpenPositionForm = forwardRef<OpenPositionFormHandle, Props>(function OpenPositionForm({ currentRate, impliedFixedRate, onSuccess, hedgeDirection, hedgeNotional }, ref) {
   const { publicKey, sendTransaction } = useWallet();
   const { connection } = useConnection();
 
@@ -28,6 +32,24 @@ export function OpenPositionForm({ currentRate, impliedFixedRate, onSuccess, hed
   const [notional, setNotional] = useState(defaultNotional);
   const [fixedRate, setFixedRate] = useState(impliedFixedRate.toFixed(2));
   const [durationIdx, setDurationIdx] = useState(0);
+  const [aiApplied, setAiApplied] = useState(false);
+
+  // Expose method for AI Advisor to fill form
+  useImperativeHandle(ref, () => ({
+    applyAiParams(params) {
+      setDirection(params.direction);
+      setFixedRate(params.rate.toFixed(4));
+      // Map duration label to index
+      const durMap: Record<string, number> = { "7d": 0, "14d": 1, "30d": 2 };
+      setDurationIdx(durMap[params.durationLabel] ?? 0);
+      // Apply hedge percent to notional
+      const baseNotional = parseFloat(notional) || 10000;
+      setNotional(String(Math.round(baseNotional * params.hedgePercent / 100)));
+      setAiApplied(true);
+      // Flash reset after 3s
+      setTimeout(() => setAiApplied(false), 3000);
+    },
+  }));
   const [leverage, setLeverage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -286,6 +308,12 @@ export function OpenPositionForm({ currentRate, impliedFixedRate, onSuccess, hed
         </p>
       )}
 
+      {aiApplied && (
+        <div className="text-xs text-green-400 bg-green-900/20 rounded p-2 text-center">
+          AI recommendation applied
+        </div>
+      )}
+
       <button
         type="submit"
         disabled={!publicKey || loading}
@@ -295,4 +323,4 @@ export function OpenPositionForm({ currentRate, impliedFixedRate, onSuccess, hed
       </button>
     </form>
   );
-}
+});

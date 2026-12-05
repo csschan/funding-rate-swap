@@ -117,27 +117,48 @@ export async function fetchPacificaPositions(
   }
 }
 
+export interface PacificaMarketData {
+  funding: number;      // current funding rate in bps/h
+  nextFunding: number;  // estimated next funding rate in bps/h
+  markPrice: number;    // mark price in USD
+}
+
 /**
  * Fetch funding rates from Pacifica REST API
  */
 export async function fetchPacificaRates(): Promise<Record<string, number>> {
+  const full = await fetchPacificaFull();
+  const rates: Record<string, number> = {};
+  for (const [symbol, data] of Object.entries(full)) {
+    rates[symbol] = data.funding;
+  }
+  return rates;
+}
+
+/**
+ * Fetch full Pacifica market data (funding, next_funding, mark_price)
+ */
+export async function fetchPacificaFull(): Promise<Record<string, PacificaMarketData>> {
   try {
     const res = await fetch(`${PACIFICA_API}/info/prices`);
     if (!res.ok) return {};
     const json = await res.json();
-    // Response: { success: true, data: [{ symbol: "SOL", funding: "0.0000125", ... }] }
     const items = json.data ?? json ?? [];
 
-    const rates: Record<string, number> = {};
+    const result: Record<string, PacificaMarketData> = {};
     for (const item of items) {
-      const symbol = (item.symbol ?? "").replace("-PERP", "").replace("-USDC", "");
-      // funding is a decimal string (e.g. "0.0000125" = 0.125 bps)
-      const rate = Number(item.funding ?? 0) * 10000; // convert to bps
-      if (symbol && rate !== 0) {
-        rates[symbol] = rate;
-      }
+      const rawSymbol = item.symbol ?? "";
+      // Skip derivative pairs like SOL-USDC (funding=0), only use base symbols
+      if (rawSymbol.includes("-")) continue;
+      const symbol = rawSymbol;
+      if (!symbol) continue;
+      result[symbol] = {
+        funding: Number(item.funding ?? 0) * 10000,       // bps/h
+        nextFunding: Number(item.next_funding ?? 0) * 10000, // bps/h
+        markPrice: Number(item.mark ?? 0),                   // USD
+      };
     }
-    return rates;
+    return result;
   } catch {
     return {};
   }

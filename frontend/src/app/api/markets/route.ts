@@ -1,22 +1,21 @@
 import { NextResponse } from "next/server";
 import { Connection, PublicKey } from "@solana/web3.js";
-import { fetchPacificaRates } from "@/lib/funding";
+import { fetchPacificaFull } from "@/lib/funding";
 
 const MAINNET_RPC = "https://api.mainnet-beta.solana.com";
 
-// Jupiter Perps custody accounts
+// Jupiter Perps custody accounts (for arbitrage comparison)
 const JUPITER_CUSTODIES: Record<string, string> = {
   SOL: "7xS2gz2bTp3fwCC7knJvUWTEU9Tycczu6VhJYKgi1wdz",
   ETH: "AQCGyheWPLeo6Qp9WpYS9m3Qj479t7R636N9ey1rEjEn",
   BTC: "5Pv3gM9JrFFH883SWAhvJC9RPYmo8UNxuFtv5bMMALkm",
 };
 
-// Jupiter custody jumpRateState offsets (confirmed from on-chain data)
 const JUMP_RATE_OFFSETS = {
-  minRateBps: 352,        // u64, annual bps
-  maxRateBps: 360,        // u64, annual bps
-  targetRateBps: 368,     // u64, annual bps
-  targetUtilization: 376, // u64, scaled by 1e9
+  minRateBps: 352,
+  maxRateBps: 360,
+  targetRateBps: 368,
+  targetUtilization: 376,
 };
 
 const SYMBOLS = ["SOL", "ETH", "BTC"];
@@ -30,30 +29,32 @@ const MARKETS = [
 export async function GET() {
   const conn = new Connection(MAINNET_RPC, "confirmed");
 
-  // Fetch rates from both platforms in parallel
-  const [pacificaRates, jupiterRates] = await Promise.all([
-    fetchPacificaRates(),
+  // Fetch real rates from both platforms in parallel
+  const [pacificaFull, jupiterRates] = await Promise.all([
+    fetchPacificaFull(),
     fetchJupiterRates(conn),
   ]);
 
-  // Build market list (primary source per market)
+  // Use Pacifica real rates as primary (they have real-time API data)
   const markets = MARKETS.map((m) => {
-    const rate = m.fundingSource === "Jupiter"
-      ? (jupiterRates[m.symbol] ?? 0.3)
-      : (pacificaRates[m.symbol] ?? 0.1);
+    const pac = pacificaFull[m.symbol];
+    const jupRate = jupiterRates[m.symbol] ?? null;
+    const rate = pac?.funding ?? jupRate ?? 0.1;
     return {
       name: m.name,
       symbol: m.symbol,
       fundingRate: rate,
-      fundingSource: m.fundingSource,
-      fundingInterval: m.fundingInterval,
+      nextFundingRate: pac?.nextFunding ?? rate,
+      markPrice: pac?.markPrice ?? 0,
+      fundingSource: pac ? "Pacifica" : "Jupiter",
+      fundingInterval: "1h",
     };
   });
 
-  // Build cross-platform rate comparison for arbitrage
+  // Cross-platform rate comparison for arbitrage
   const arbitrage = SYMBOLS.map((symbol) => {
     const jup = jupiterRates[symbol] ?? null;
-    const pac = pacificaRates[symbol] ?? null;
+    const pac = pacificaFull[symbol]?.funding ?? null;
     return {
       symbol,
       jupiter: jup,
@@ -69,9 +70,9 @@ export async function GET() {
 }
 
 /**
- * Read Jupiter borrow rates from on-chain custody accounts using jump rate model.
- * Reads minRateBps, maxRateBps, targetRateBps, targetUtilization from each custody,
- * then calculates hourly borrow rate assuming current utilization.
+ * Jupiter borrow rates estimated from on-chain custody jump rate model.
+ * Uses assumed 65% utilization (actual utilization requires deeper custody deserialization).
+ * These are ESTIMATES — used for arbitrage comparison only, not as primary rate.
  */
 async function fetchJupiterRates(conn: Connection): Promise<Record<string, number>> {
   const rates: Record<string, number> = {};
@@ -89,9 +90,7 @@ async function fetchJupiterRates(conn: Connection): Promise<Record<string, numbe
       const targetRate = Number(view.getBigUint64(JUMP_RATE_OFFSETS.targetRateBps, true));
       const targetUtil = Number(view.getBigUint64(JUMP_RATE_OFFSETS.targetUtilization, true)) / 1e9;
 
-      // Estimate current utilization (would need assets.locked/assets.owned for exact value)
-      // JLP pools typically run at 50-70% utilization; use 65% as reasonable estimate
-      const utilization = 0.65;
+      const utilization = 0.65; // estimated
 
       let yearlyBps: number;
       if (utilization <= targetUtil) {
@@ -100,7 +99,6 @@ async function fetchJupiterRates(conn: Connection): Promise<Record<string, numbe
         yearlyBps = targetRate + (maxRate - targetRate) * (utilization - targetUtil) / (1 - targetUtil);
       }
 
-      // Convert annual bps to hourly bps
       rates[symbol] = yearlyBps / 8760;
     });
   } catch {

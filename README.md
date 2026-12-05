@@ -29,6 +29,12 @@ Jupiter uses a **borrow fee** model (based on JLP pool utilization). Pacifica us
 
 The homepage shows a live **Cross-Platform Arbitrage** panel comparing rates from both platforms with estimated daily yield.
 
+### AI Hedge Advisor
+
+The AI Hedge Advisor aggregates real-time funding rate history from **4 exchanges** — Binance, OKX, Bybit, and Pacifica — over 500 data points. A quantitative model calculates mean rate, volatility, momentum, negative rate frequency, and cross-exchange spread, then projects 7-day cost (best/average/worst case).
+
+Claude AI analyzes the pattern and outputs a **specific trade recommendation**: direction, max rate, duration, hedge percentage. One click **"Apply to Trade"** fills the swap form — the user confirms and executes.
+
 ### ProAMM — Instant Fill, Close Anytime
 
 The protocol itself acts as the permanent counterparty via a **Protocol AMM**:
@@ -47,10 +53,13 @@ The protocol itself acts as the permanent counterparty via a **Protocol AMM**:
 
 ## Supported Platforms
 
-| Platform | Rate Model | Data Source | Assets |
-|----------|-----------|-------------|--------|
-| **Jupiter Perps** | Hourly borrow fee (jump rate model based on JLP utilization) | On-chain custody accounts | SOL, ETH, BTC |
-| **Pacifica** | Hourly funding rate (order-book premium) | REST API (`/info/prices`) | SOL, ETH, BTC + 70 markets |
+| Platform | Rate Model | Data Source | Usage |
+|----------|-----------|-------------|-------|
+| **Jupiter Perps** | Hourly borrow fee (jump rate model) | On-chain custody accounts | Rate oracle + user positions |
+| **Pacifica** | Hourly funding rate (order-book premium) | REST API | Rate oracle + user positions + history |
+| **Binance** | 8h funding rate (mark-index spread) | Public API | AI Advisor historical data |
+| **OKX** | 8h funding rate (mark-index spread) | Public API | AI Advisor historical data |
+| **Bybit** | 8h funding rate (mark-index spread) | Public API | AI Advisor historical data |
 
 ---
 
@@ -78,6 +87,7 @@ The protocol itself acts as the permanent counterparty via a **Protocol AMM**:
 │  /portfolio     — active swap positions + P&L       │
 │                                                     │
 │  /api/markets         — Jupiter + Pacifica rates    │
+│  /api/hedge-advice    — AI analysis (4 exchanges)   │
 │  /api/perp-positions  — read user perp positions    │
 │  /api/positions       — read swap positions         │
 └────────────────────────────────────────────────────┘
@@ -86,11 +96,16 @@ The protocol itself acts as the permanent counterparty via a **Protocol AMM**:
 │              External Data Sources                  │
 │                                                     │
 │  Jupiter Perps (mainnet) — custody accounts,        │
-│    jump rate model (minRate/maxRate/targetRate),     │
-│    user position PDAs via getProgramAccounts         │
+│    jump rate model, user positions on-chain          │
 │                                                     │
-│  Pacifica (REST API) — /info/prices for live        │
-│    funding rates, /positions for user positions     │
+│  Pacifica — REST API for live funding rates,        │
+│    historical rates, user positions                  │
+│                                                     │
+│  Binance / OKX / Bybit — public funding rate        │
+│    history APIs (100 periods each, 8h settlement)   │
+│                                                     │
+│  Claude AI (Haiku) — analyzes aggregated data,      │
+│    outputs trade recommendations                    │
 └────────────────────────────────────────────────────┘
 ```
 
@@ -211,7 +226,29 @@ funding × 10000 = bps/h
 
 GET https://api.pacifica.fi/api/v1/positions?account=<WALLET>
 → [{ symbol, side, amount, entry_price, margin, ... }]
+
+GET https://api.pacifica.fi/api/v1/funding_rate/history?symbol=SOL
+→ { data: [{ funding_rate, next_funding_rate, oracle_price, created_at }] }
 ```
+
+### CEX Funding Rates (for AI Advisor)
+
+All public, no auth required. Rates are per 8h, converted to per hour (÷8) for aggregation.
+
+```
+Binance:  GET https://fapi.binance.com/fapi/v1/fundingRate?symbol=SOLUSDT&limit=100
+OKX:      GET https://www.okx.com/api/v5/public/funding-rate-history?instId=SOL-USDT-SWAP&limit=100
+Bybit:    GET https://api.bybit.com/v5/market/funding/history?category=linear&symbol=SOLUSDT&limit=100
+```
+
+### AI Analysis (Claude Haiku)
+
+The `/api/hedge-advice` endpoint:
+1. Fetches 100 periods from each CEX + 200 from Pacifica (~500 data points)
+2. Converts all rates to bps/h, merges chronologically
+3. Calculates: mean, std, min/max, negative %, trend, momentum, cross-exchange spread
+4. Projects 7-day cost: best case (mean−2σ), average, worst case (mean+2σ)
+5. Sends stats to Claude AI → receives specific trade parameters (direction, rate, duration, hedge %)
 
 ---
 
@@ -223,7 +260,8 @@ GET https://api.pacifica.fi/api/v1/positions?account=<WALLET>
 | Token Standard | SPL Token (USDC) |
 | Frontend | Next.js 15, Tailwind v4, Zustand |
 | Wallet | Solana Wallet Adapter (Phantom, Solflare) |
-| Funding Rate Data | Jupiter Perps (on-chain), Pacifica (REST API) |
+| Funding Rate Data | Jupiter Perps (on-chain), Pacifica, Binance, OKX, Bybit |
+| AI | Claude Haiku (Anthropic) — trade recommendation engine |
 
 ---
 
@@ -250,16 +288,19 @@ funding-rate-swap/
 │       ├── app/            # Next.js pages + API routes
 │       │   └── api/
 │       │       ├── markets/         # Jupiter + Pacifica rate aggregation
+│       │       ├── hedge-advice/    # 4-exchange data + AI analysis
 │       │       ├── perp-positions/  # Read user perp positions
 │       │       └── positions/       # Read swap positions
 │       ├── components/
+│       │   ├── HedgeAdvisor.tsx     # AI decision panel + Apply to Trade
 │       │   ├── ArbitragePanel.tsx   # Cross-platform rate comparison
 │       │   ├── PerpPositions.tsx    # User perp positions + hedge buttons
-│       │   ├── OpenPositionForm.tsx # Swap position form (hedge/arb prefill)
+│       │   ├── OpenPositionForm.tsx # Swap form (AI/hedge/arb prefill)
 │       │   ├── PositionCard.tsx     # Active position with live P&L
 │       │   └── RateSimulator.tsx    # Live rate simulation for demo
 │       ├── lib/
 │       │   ├── funding.ts          # Jupiter + Pacifica data fetchers
+│       │   ├── rateModel.ts        # Quantitative prediction model
 │       │   ├── program.ts          # On-chain transaction builders
 │       │   ├── pda.ts              # PDA derivation helpers
 │       │   └── constants.ts        # Market configs, custody addresses
